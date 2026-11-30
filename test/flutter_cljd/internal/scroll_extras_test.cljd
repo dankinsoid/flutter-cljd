@@ -133,3 +133,30 @@
     (let [r (last @reports)]
       (is (= {:first 88 :last 99} (select-keys r [:first :last])))
       (is (true? (:near-end? r))))))
+
+;; @ai-generated(guided)
+(deftest sliver-collection-visible-range-survives-head-inserts
+  :tags [:widget]
+  :runner (ft/testWidgets [tester])
+  (let [reports (atom [])
+        tree (fn [ids]
+               (host (f/custom-scroll
+                      :cache-extent 0
+                      (f/sliver-collection
+                       (mapv (fn [i] {:id i}) ids)
+                       :key-fn :id
+                       :overscan false
+                       :on-visible-range (fn [r] (swap! reports conj r))
+                       (fn [_ _] (w/SizedBox .height 50.0))))))]
+    (await (.pumpWidget tester (tree (range 100))))
+    (await (.pump tester (dc/Duration .milliseconds 300)))
+    (let [before (last @reports)]
+      ;; every mounted keyed cell shifts its index by one per insert
+      (await (.pumpWidget tester (tree (cons -1 (range 100)))))
+      (await (.pump tester (dc/Duration .milliseconds 300)))
+      (await (.pumpWidget tester (tree (concat [-3 -2 -1] (range 100)))))
+      (await (.pump tester (dc/Duration .milliseconds 300)))
+      ;; the collection keeps the old head anchored, so the range shifts by the inserts
+      (let [r (last @reports)]
+        (is (= (+ 3 (:first before)) (:first r)) (str before " -> " r))
+        (is (= (+ 3 (:last before)) (:last r)) (str before " -> " r))))))

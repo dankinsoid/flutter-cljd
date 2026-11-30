@@ -13,7 +13,7 @@
   really dispose (a kept-alive far item would inflate the range).
 
   State atom, refreshed every build so a debounced flush reads current config:
-    {:mounted #{idx} :timer Timer? :burst-start ms? :last range?
+    {:mounted {idx registrations} :timer Timer? :burst-start ms? :last range?
      :n :threshold :on-visible :min :max}"
   (:require
    ["dart:async" :as async]
@@ -23,8 +23,8 @@
 (defn- compute-visible
   [{:keys [mounted n threshold]}]
   (when (seq mounted)
-    (let [lo (reduce min mounted)
-          hi (reduce max mounted)]
+    (let [lo (reduce min (keys mounted))
+          hi (reduce max (keys mounted))]
       {:first lo
        :last hi
        :near-end? (boolean (and n (>= hi (- (dec n) threshold))))})))
@@ -57,7 +57,12 @@
   nil)
 
 (defn- mark! [st i mounted?]
-  (swap! st update :mounted (if mounted? conj disj) i)
+  ;; Counted, not a set: a keyed insert shifts every later cell's index, and one
+  ;; cell's re-register onto i can land before i's previous owner unregisters.
+  (swap! st update :mounted
+         (fn [m]
+           (let [c ((if mounted? inc dec) (get m i 0))]
+             (if (pos? c) (assoc m i c) (dissoc m i)))))
   (schedule! st)
   nil)
 
@@ -94,7 +99,7 @@
   not keep scrolled-away items alive (that would inflate the range)."
   [args n build]
   (f/widget
-   :managed [st (atom {:mounted #{} :timer nil :burst-start nil :last nil})
+   :managed [st (atom {:mounted {} :timer nil :burst-start nil :last nil})
              :dispose dispose-state]
    (let [[mn mx] (debounce-window (:visible-range-debounce args))]
      (swap! st assoc
