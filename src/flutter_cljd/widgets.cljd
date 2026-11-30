@@ -3198,7 +3198,11 @@ Animations (off by default):
   in `:on` restarts the clock; any other change arriving mid-segment is folded
   in on the RUNNING clock, its timing unchanged — so a companion animation
   driven by `flutter-cljd.curves/collection-spring` stays in lockstep (e.g. a
-  page append landing mid-morph). Enter/exit wipes need `:data` in `:on`
+  page append landing mid-morph). A data change during a layout morph is
+  folded in the same way even with `:data` in `:on`. Enter/exit wipes need
+  `:data` in `:on`; an `:insert`/`:remove` `:builder` gets the cell's own 0→1
+  progress (reversed for removal), which carries over when a later change
+  restarts the clock
 - ONE engine-owned keyed rect animator glides every cell from its old rect
   to its new one, so move, layout/grid morph (`:list`↔`:grid`, a grid
   `:columns` change, …) and insert/remove are all the same segment — animating

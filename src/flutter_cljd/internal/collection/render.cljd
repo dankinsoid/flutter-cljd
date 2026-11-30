@@ -3347,8 +3347,12 @@
                       (int fi) (int li) ws we old-frame)
                      committed-from)                                     ; (a')
         ;; fraction-preserving set-point (docs §9); nil when nothing was resting or
-        ;; the slot's target frame is unknown ⇒ no correction this segment
-        va (when-not (.-originLock rs) (.-viewAnchor rs))
+        ;; the slot's target frame is unknown ⇒ no correction this segment.
+        ;; At the origin it holds the origin, as the resting from-0 seed does: a
+        ;; zero-extent index 0 never anchors, and the first sized cell would
+        ;; scroll a head insert out of view instead of pushing the content.
+        va (when-not (or (.-originLock rs) (<= (.-scrollOffset c) 0.5))
+             (.-viewAnchor rs))
         resting (when va
                   (if (contains? (.-exiting rs) (:key va))
                     (repick-view-anchor rs committed-from (.-exiting rs)

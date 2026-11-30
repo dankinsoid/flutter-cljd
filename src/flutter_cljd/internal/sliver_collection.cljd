@@ -169,11 +169,17 @@
       ;; one segment covers move + morph + enter + exit; the engine builds it on
       ;; the gen bump and captures the target from the new tree
       (when-not (.-reorderable widget)
-        (case (an/segment-action anim-config (.-active ^an/SegmentClock (.-clock this))
-                                 (boolean data-changed) (boolean layout-changed))
-          :start (start-segment! this anim-config)
-          :rebase (an/rebase-clock! (.-clock this))
-          nil))
+        (let [^an/SegmentClock clock (.-clock this)
+              active? (.-active clock)
+              t (an/clock-value clock)
+              action (an/segment-action anim-config active? (.-morph clock)
+                                        (boolean data-changed) (boolean layout-changed))]
+          (case action
+            :start (start-segment! this anim-config (boolean layout-changed))
+            :rebase (an/rebase-clock! clock)
+            nil)
+          (an/retime-phases! clock active? t (= :start action)
+                             (.-activeInserts this) (map :key (.-dyingItems this)))))
       (.-reorderInProgress! this false)
       (.-previousUserData! this new-data)
       (rebuild-shadow! this))
@@ -220,14 +226,14 @@
                   ;; paint-clips the collapse — no widget-side size wrapper.
                   (let [content (user-builder ctx (:item entry))
                         content (if (and remove-builder seg-anim)
-                                  (remove-builder content (a/ReverseAnimation seg-anim))
+                                  (remove-builder content (a/ReverseAnimation (an/key-anim clock k)))
                                   content)]
                     (w/KeyedSubtree
                      .key (w/ValueKey k)
                      .child content))
                   (let [child (item-builder ctx (int (:data-index entry)))
                         child (if (and (contains? inserts k) insert-builder seg-anim)
-                                (insert-builder child seg-anim)
+                                (insert-builder child (an/key-anim clock k))
                                 child)]
                     (w/KeyedSubtree .key (w/ValueKey k) .child child)))))
             ;; no shadow — plain builder, keyed when possible
@@ -384,11 +390,11 @@
    rects as `from` and capture the target from the new tree (see an/start-clock!);
    the build that follows hands the engine the new gen + segment Animation. Snaps
    (settles without animating) when nothing is attached to snapshot."
-  [^SliverCollectionState this anim-config]
+  [^SliverCollectionState this anim-config ^bool morph?]
   (let [ro (.findRenderObject (.-context this))]
     (if (and (instance? render/CollectionRenderSliver ro)
              (some? (render/snapshot-window ^render/CollectionRenderSliver ro)))
-      (an/start-clock! (.-clock this) this anim-config
+      (an/start-clock! (.-clock this) this anim-config morph?
                        (fn [] (finish-segment! this)))
       (settle-segment! this))))
 

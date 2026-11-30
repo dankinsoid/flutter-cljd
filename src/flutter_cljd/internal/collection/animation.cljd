@@ -15,6 +15,7 @@
    while their exit segment plays."
   (:require
    ["dart:core" :as dc]
+   ["dart:math" :as math]
    ["package:flutter/animation.dart" :as a]
    ["package:flutter/physics.dart" :as p]
    ["package:flutter/widgets.dart" :as w]
@@ -96,14 +97,17 @@
    (re)starts it; `:rebase` — any other change while a segment plays re-captures
    the target on the RUNNING clock (its timing unchanged, so companions driven by
    the same clock stay in lockstep, and settling onto a stale target is avoided);
-   nil — nothing animates."
-  [anim-config ^bool active ^bool data-changed ^bool layout-changed]
-  (cond
-    (nil? anim-config) nil
-    (or (and data-changed (contains? (:on anim-config) :data))
-        (and layout-changed (contains? (:on anim-config) :layout))) :start
-    (and active (or data-changed layout-changed)) :rebase
-    :else nil))
+   nil — nothing animates. A data change during a layout morph (`morphing`)
+   rebases even when `:data` is in `:on`: companions timed to the morph (a
+   window following `collection-spring`) would fall out of step with a restart."
+  [anim-config ^bool active ^bool morphing ^bool data-changed ^bool layout-changed]
+  (let [on (:on anim-config)]
+    (cond
+      (nil? anim-config) nil
+      (and layout-changed (contains? on :layout)) :start
+      (and data-changed (contains? on :data) (not (and active morphing))) :start
+      (and active (or data-changed layout-changed)) :rebase
+      :else nil)))
 
 (defn animates-data?
   "True when the config animates data changes — the gate for the enter/exit key
@@ -125,6 +129,8 @@
 ;; @ai-generated(guided)
 (deftype SegmentClock
   [^:mutable ^bool active                       ;; a rect segment is currently playing
+   ^:mutable ^bool morph                        ;; the playing segment was (re)started by a layout change
+   ^:mutable phases                             ;; {key {:dir :t0 :p0}} — enter/exit keys' own progress (see retime-phases!)
    ^:mutable ^a/AnimationController? ctrl       ;; the one segment clock, reused across segments
    ^:mutable ^a/Animation? anim                 ;; the animation the engine reads (== ctrl; the spring drives it)
    ^:mutable ^int gen])                         ;; segment generation, bumped per (re)start
@@ -132,7 +138,7 @@
 (defn ^SegmentClock segment-clock
   "A fresh, resting segment clock (controller created lazily on first start)."
   []
-  (SegmentClock false nil nil 0))
+  (SegmentClock false false {} nil nil 0))
 
 ;; @ai-generated(guided)
 (defn ^p/SpringDescription seg-spring
@@ -160,8 +166,10 @@
    ease-in from rest. `:curve` no longer applies to move (spring owns the shape).
 
    The controller default bounds clamp value to [0,1], and `animateWith` resets
-   it to the simulation's start (0), so no explicit reset is needed."
-  [^SegmentClock clock vsync anim-config on-complete]
+   it to the simulation's start (0), so no explicit reset is needed.
+   `morph?` marks a start caused by a layout change (see `segment-action`); a
+   data restart of a playing morph keeps the mark."
+  [^SegmentClock clock vsync anim-config ^bool morph? on-complete]
   (let [move-cfg (:move anim-config)
         dur (or (:duration move-cfg) (:duration anim-config))
         ^a/AnimationController ctrl
@@ -176,9 +184,66 @@
         ;; live velocity of the value the engine reads; 0 when resting
         ^double v0 (.-velocity ctrl)]
     (.-gen! clock (inc (.-gen clock)))
+    (.-morph! clock (or morph? (and (.-active clock) (.-morph clock))))
     (.-active! clock true)
     (.animateWith ctrl (p/SpringSimulation (seg-spring dur) 0.0 1.0 v0))
     nil))
+
+;; @ai-generated(solo)
+(defn- ^double phase-progress
+  "A key's own enter/exit progress at clock value `t`:
+   p0 + (1 − p0)·(t − t0)/(1 − t0), clamped."
+  [{:keys [t0 p0]} ^double t]
+  (let [^double t0 t0
+        ^double p0 p0
+        ^double u (if (>= t0 1.0) 1.0 (math/max 0.0 (math/min 1.0 (/ (- t t0) (- 1.0 t0)))))]
+    (+ p0 (* (- 1.0 p0) u))))
+
+;; @ai-generated(solo)
+(defn retime-phases!
+  "Re-derives the enter/exit phases after a change. A custom `:insert`/`:remove`
+   builder reads the segment clock, which a restart resets to 0, so a tile
+   mid-fade would blink back to its start; a phase maps the clock onto the key's
+   own progress instead. `active?`/`t` are the clock before the change,
+   `restart?` whether it restarted (else it kept running — a rebase). A key
+   whose direction flipped (re-inserted while dying) continues from its visible
+   fraction."
+  [^SegmentClock clock ^bool active? ^double t ^bool restart? entering exiting]
+  (let [old (if active? (.-phases clock) {})
+        step (fn [dir k]
+               (let [ph (get old k)
+                     ^double now (if ph (phase-progress ph t) 0.0)
+                     ^double p (if (and ph (not= dir (:dir ph))) (- 1.0 now) now)]
+                 (cond
+                   (and ph (= dir (:dir ph)) (not restart?)) ph
+                   restart? {:dir dir :t0 0.0 :p0 p}
+                   :else {:dir dir :t0 t :p0 p})))]
+    (.-phases! clock
+      (if (.-active clock)
+        (as-> {} m
+          (reduce (fn [m k] (assoc m k (step :enter k))) m entering)
+          (reduce (fn [m k] (assoc m k (step :exit k))) m exiting))
+        {}))
+    nil))
+
+;; @ai-generated(solo)
+(defn ^a/Animation key-anim
+  "The 0→1 enter (or exit) progress of key `k` on the playing segment, for a
+   custom `:insert`/`:remove` builder (an exit builder gets it reversed)."
+  [^SegmentClock clock k]
+  (let [^a/Animation seg (.-anim clock)
+        {:keys [t0 p0]} (get (.-phases clock) k)
+        ^double t0 (or t0 0.0)
+        ^double p0 (or p0 0.0)]
+    (if (and (zero? t0) (zero? p0))
+      seg
+      (.drive seg (.chain (a/Tween .begin p0 .end 1.0)
+                          (a/CurveTween .curve (a/Interval (math/min t0 0.999) 1.0)))))))
+
+(defn clock-value
+  "The segment clock's current value; 0 before its first start."
+  ^double [^SegmentClock clock]
+  (if-let [^a/AnimationController c (.-ctrl clock)] (.-value c) 0.0))
 
 (defn rebase-clock!
   "Bumps the generation without touching the controller: the engine re-captures

@@ -374,16 +374,19 @@
   (let [layout-only (an/parse-anim-config #{:layout})
         all (an/parse-anim-config true)]
     (testing "a kind in :on (re)starts the clock"
-      (is (= :start (an/segment-action layout-only false false true)))
-      (is (= :start (an/segment-action all false true false)))
-      (is (= :start (an/segment-action all true true false))))
+      (is (= :start (an/segment-action layout-only false false false true)))
+      (is (= :start (an/segment-action all false false true false)))
+      (is (= :start (an/segment-action all true false true false)))
+      (is (= :start (an/segment-action all true true false true))))
     (testing "a kind not in :on snaps at rest (page append under #{:layout})"
-      (is (nil? (an/segment-action layout-only false true false))))
+      (is (nil? (an/segment-action layout-only false false true false))))
     (testing "and rebases a playing segment on its running clock"
-      (is (= :rebase (an/segment-action layout-only true true false))))
+      (is (= :rebase (an/segment-action layout-only true false true false))))
+    (testing "a data change rebases a playing morph even with :data in :on"
+      (is (= :rebase (an/segment-action all true true true false))))
     (testing "no change or no config does nothing"
-      (is (nil? (an/segment-action all true false false)))
-      (is (nil? (an/segment-action nil false true true)))))
+      (is (nil? (an/segment-action all true false false false)))
+      (is (nil? (an/segment-action nil false false true true)))))
   (testing "enter/exit diff only when :data is animated"
     (is (an/animates-data? (an/parse-anim-config true)))
     (is (not (an/animates-data? (an/parse-anim-config #{:layout}))))))

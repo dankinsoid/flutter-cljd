@@ -635,6 +635,10 @@ Both endpoints come from frames the pass actually placed:
   none.
 - If the anchor's key is `exiting`, the anchor re-picks the first surviving
   attached slot at/after the viewport top before freezing.
+- At the origin (`scrollOffset ≤ 0.5`) there is no set-point: the segment holds
+  offset 0, like the resting from-0 seed, so a head insert pushes the content
+  instead of being scrolled out of view (a zero-extent index 0 never anchors,
+  so the sampled anchor would be the first sized cell).
 
 The host clock can complete before a t=1 pass runs, leaving `desired(1) −
 segPrevDesired` un-emitted; `consume-seg-tail!` publishes that residual through the

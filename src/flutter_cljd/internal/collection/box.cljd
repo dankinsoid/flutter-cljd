@@ -567,9 +567,10 @@
    committed rects + box size as `from` and capture the target from the new tree
    (see an/start-clock!); at retarget the children sit at interpolated rects, so
    re-aiming is jump-free."
-  [^CollectionBoxState this]
+  [^CollectionBoxState this ^bool morph?]
   (an/start-clock! (.-clock this) this
                    (.-animConfig ^CollectionBox (.-widget this))
+                   morph?
                    (fn [] (finish-segment! this))))
 
 (deftype CollectionBox
@@ -605,11 +606,17 @@
                  (an/animates-data? (.-animConfig wgt))
                  (all-keyed? old-kids) (all-keyed? new-kids))
         (apply-box-diff! this old-kids new-kids))
-      (case (an/segment-action (.-animConfig wgt) (.-active ^an/SegmentClock (.-clock this))
-                               order-changed (or layout-changed axis-changed))
-        :start (start-segment! this)
-        :rebase (an/rebase-clock! (.-clock this))
-        nil))
+      (let [^an/SegmentClock clock (.-clock this)
+            active? (.-active clock)
+            t (an/clock-value clock)
+            action (an/segment-action (.-animConfig wgt) active? (.-morph clock)
+                                      order-changed (or layout-changed axis-changed))]
+        (case action
+          :start (start-segment! this (or layout-changed axis-changed))
+          :rebase (an/rebase-clock! clock)
+          nil)
+        (an/retime-phases! clock active? t (= :start action)
+                           (.-activeInserts this) (map :key (.-dyingWidgets this)))))
     nil)
 
   (dispose [^CollectionBoxState this]
@@ -633,7 +640,7 @@
           ;; rect — collapse and paint-clip ride the same segment either way.
           wrap-enter (fn [^w/Widget c k]
                        (if (and insert-builder seg-anim (contains? entering k))
-                         (insert-builder c seg-anim)
+                         (insert-builder c (an/key-anim clock k))
                          c))
           ;; A REMOVE needs the dying widget kept IN-TREE to collapse ⇒ shadow order
           ;; (live + dying, KeyedSubtree-wrapped). A pure insert/move/shuffle needs
@@ -649,7 +656,7 @@
                                ^w/Widget c (if (= :dying (:type entry))
                                              (let [^w/Widget dw (:widget entry)]
                                                (if (and remove-builder seg-anim)
-                                                 (remove-builder dw (a/ReverseAnimation seg-anim))
+                                                 (remove-builder dw (a/ReverseAnimation (an/key-anim clock k)))
                                                  dw))
                                              (wrap-enter (nth kids (int (:data-index entry))) k))]
                            (.add l ^w/Widget (w/KeyedSubtree .key (w/ValueKey k) .child c))))
@@ -668,7 +675,7 @@
                              (.add l ^w/Widget
                                    (if (contains? entering k)
                                      (w/KeyedSubtree .key (w/ValueKey k)
-                                                     .child (insert-builder c seg-anim))
+                                                     .child (insert-builder c (an/key-anim clock k)))
                                      c))
                              (recur (inc i)))))
                        l)
