@@ -147,16 +147,23 @@
                        :key-fn :id
                        :overscan false
                        :on-visible-range (fn [r] (swap! reports conj r))
-                       (fn [_ _] (w/SizedBox .height 50.0))))))]
-    (await (.pumpWidget tester (tree (range 100))))
-    (await (.pump tester (dc/Duration .milliseconds 300)))
-    (let [before (last @reports)]
-      ;; every mounted keyed cell shifts its index by one per insert
-      (await (.pumpWidget tester (tree (cons -1 (range 100)))))
-      (await (.pump tester (dc/Duration .milliseconds 300)))
-      (await (.pumpWidget tester (tree (concat [-3 -2 -1] (range 100)))))
-      (await (.pump tester (dc/Duration .milliseconds 300)))
-      ;; the collection keeps the old head anchored, so the range shifts by the inserts
-      (let [r (last @reports)]
-        (is (= (+ 3 (:first before)) (:first r)) (str before " -> " r))
-        (is (= (+ 3 (:last before)) (:last r)) (str before " -> " r))))))
+                       (fn [_ _] (w/SizedBox .height 50.0))))))
+        settle! (fn ^:async [ids]
+                  (await (.pumpWidget tester (tree ids)))
+                  (await (.pump tester (dc/Duration .milliseconds 300)))
+                  (last @reports))]
+    (let [before (await (settle! (range 100)))
+          ;; every mounted keyed cell shifts its index on each insert
+          _ (await (settle! (cons -1 (range 100))))
+          r (await (settle! (concat [-3 -2 -1] (range 100))))]
+      ;; the old head stays anchored even at the origin (no persistent index 0)
+      (is (= (+ 3 (:first before)) (:first r)) (str before " -> " r))
+      (is (= (+ 3 (:last before)) (:last r)) (str before " -> " r)))
+    (.jumpTo (scroll-position tester) 1000.0)
+    (await (.pump tester))
+    (let [before (await (settle! (concat [-3 -2 -1] (range 100))))
+          _ (await (settle! (concat [-4 -3 -2 -1] (range 100))))
+          r (await (settle! (concat [-6 -5 -4 -3 -2 -1] (range 100))))]
+      ;; scrolled in, the visible cells hold still, so their indexes shift
+      (is (= (+ 3 (:first before)) (:first r)) (str before " -> " r))
+      (is (= (+ 3 (:last before)) (:last r)) (str before " -> " r)))))

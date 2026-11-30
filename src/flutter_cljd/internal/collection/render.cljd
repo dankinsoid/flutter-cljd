@@ -1686,18 +1686,24 @@
                    the window — the one legal anchor teleport (user intent).
      :cold-deep    cold start deep: inverse-seed, from-0 fallback.
      :at-0         nothing attached / first child at 0: exact from-0 seed.
-     :anchor       dead-reckon at the resolved anchor slot.
+     :anchor       dead-reckon at the resolved anchor slot — also when index 0
+                   is attached but a count change resolved the view anchor past
+                   it while scrolled off the origin (`held?`): a from-0 seed
+                   after a head insert would slide every visible cell by the
+                   inserted extent. At the origin the from-0 seed is wanted —
+                   head inserts push the content and show at the start.
      :restart-0    no :anchor hook — drop children, re-flow from 0.
    `origin?` (an axis flip) forces :at-0: the new axis starts at its origin.
    `far?` is judged by the cache band, or by the attached cells when the cache
    was dropped under them.
    Pure."
-  [{:keys [cache? far? at-top? invertible? deep? attached? first0? anchor-fn? origin?]}]
+  [{:keys [cache? far? at-top? invertible? deep? attached? first0? held? anchor-fn? origin?]}]
   (cond
     origin? :at-0
     (and (or cache? attached?) far? (or at-top? invertible?)) (if at-top? :far-top :far-inverse)
     cache? :keep
     deep? :cold-deep
+    (and attached? held? anchor-fn?) :anchor
     (or (not attached?) first0?) :at-0
     anchor-fn? :anchor
     :else :restart-0))
@@ -1743,6 +1749,7 @@
         ;; the cross-pass re-seed cause is consumed here, unconditionally
         cause (.-reseedCause rs)
         cross-layout? (= :cross-layout cause)
+        ^int va-slot (resolve-anchor-slot rs cause)
         plan (seed-plan
               {:cache? (boolean (seq (.-cache rs)))
                ;; a dropped cache (cross-extent change, count change) with cells
@@ -1757,6 +1764,9 @@
                :deep? (boolean (and (nil? fc) approx-fn (> ws 0.5)))
                :attached? (some? fc)
                :first0? (boolean (and fc (zero? (.indexOf rs ^r/RenderBox fc))))
+               ;; at the origin a head insert pushes content instead (the from-0 seed)
+               :held? (and (identical? :count-change cause) (pos? va-slot)
+                           (> (.-scrollOffset c) 0.5))
                :anchor-fn? (some? anchor-fn)
                :origin? (identical? :axis-flip cause)})]
     (.-reseedCause! rs nil)
@@ -1793,7 +1803,7 @@
       ;; re-anchor on the viewport top (viewAnchor), not the overscan head,
       ;; or content slides by the leading margin
       (let [idx (if fc (.indexOf rs ^r/RenderBox fc) 0)
-            ^int va-idx (resolve-anchor-slot rs cause)
+            ^int va-idx va-slot
             _ (when (and (not (neg? va-idx)) (.-firstChild rs))
                     (let [^int total (count-attached rs)
                           ^int lead (loop [ch (.-firstChild rs) ^int n 0]

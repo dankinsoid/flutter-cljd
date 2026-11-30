@@ -328,6 +328,10 @@
       (is (= :at-0 (render/seed-plan (assoc base :attached? true :first0? true)))))
     (testing "a surviving deep window dead-reckons at the resolved anchor slot"
       (is (= :anchor (render/seed-plan (assoc base :attached? true)))))
+    (testing "index 0 attached but the view anchor resolved past it: hold the anchor"
+      (is (= :anchor (render/seed-plan (assoc base :attached? true :first0? true :held? true))))
+      (is (= :at-0 (render/seed-plan (assoc base :attached? true :first0? true :held? true
+                                            :anchor-fn? false)))))
     (testing "no :anchor hook: drop children and re-flow from 0"
       (is (= :restart-0 (render/seed-plan (assoc base :attached? true
                                                  :anchor-fn? false)))))))
