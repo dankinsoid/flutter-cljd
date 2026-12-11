@@ -235,3 +235,60 @@
   (let [r (await (flip-run! t [:ltr rail-wrap] [:ltr wrap-up] 150.0))]
     (is (kept-on-screen? (:before r) (:t0 r)) (explain r))
     (is (near? [0.0 480.0] (get (:after r) 0)) (explain r))))
+
+;; --- box host (collection-box) ---
+
+(defn- ^w/Widget box-tree [dir axis layout & {:keys [animate n] :or {n 6}}]
+  (frame dir
+         (apply f/collection-box
+                (concat layout
+                        [:axis axis :animate (or animate #{})]
+                        [(for [i (range n)]
+                           (w/KeyedSubtree .key (w/ValueKey i) .child (cell i)))]))))
+
+(defn- check-box-cells! [t expected]
+  (doseq [[id p] expected]
+    (is (near? p (top-left t id)) (str "cell " id " at " (top-left t id) ", want " p))
+    (is (hits? t id) (str "cell " id " not hit at its center"))))
+
+(deftest rtl-box-vertical-wrap-starts-at-the-right
+  :tags [:widget]
+  :runner (ft/testWidgets [t])
+  (await (.pumpWidget t (box-tree :rtl :vertical [:wrap :spacing 10 :run-spacing 10])))
+  (check-box-cells! t {0 [300.0 0.0] 1 [190.0 0.0] 2 [80.0 0.0] 3 [300.0 130.0]})
+  (await (.pumpWidget t (box-tree :ltr :vertical [:wrap :spacing 10 :run-spacing 10])))
+  (check-box-cells! t {0 [0.0 0.0] 1 [110.0 0.0] 3 [0.0 130.0]}))
+
+(deftest rtl-box-horizontal-list-runs-leftward
+  :tags [:widget]
+  :runner (ft/testWidgets [t])
+  (await (.pumpWidget t (box-tree :rtl :horizontal [:list :spacing 10] :n 3)))
+  (check-box-cells! t {0 [300.0 0.0] 1 [190.0 0.0] 2 [80.0 0.0]}))
+
+(deftest rtl-box-grid-delegate-is-not-mirrored-twice
+  :tags [:widget]
+  :runner (ft/testWidgets [t])
+  (await (.pumpWidget t (box-tree :rtl :vertical
+                                  [(r/SliverGridDelegateWithFixedCrossAxisCount
+                                            .crossAxisCount 4 .mainAxisExtent 120.0)]
+                                  :n 8)))
+  (check-box-cells! t {0 [300.0 0.0] 3 [0.0 0.0] 4 [300.0 120.0]}))
+
+(deftest rtl-box-axis-morph
+  :tags [:widget]
+  :runner (ft/testWidgets [t])
+  (let [ids (range 3)
+        layout [:list :spacing 10]]
+    (await (.pumpWidget t (box-tree :rtl :horizontal layout :n 3 :animate #{:layout})))
+    (let [before (positions t ids)]
+      (await (.pumpWidget t (box-tree :rtl :vertical layout :n 3 :animate #{:layout})))
+      (let [t0 (positions t ids)]
+        (await (.pump t (dc/Duration .milliseconds 150)))
+        (let [mid (positions t ids)]
+          (await (.pumpAndSettle t))
+          (let [after (positions t ids)
+                r {:before before :t0 t0 :mid mid :after after}]
+            (is (every? (fn [[i p]] (near? p (get t0 i))) before) (explain r))
+            (is (mid-coherent? r) (explain r))
+            ;; a vertical list stretches cells across the cross axis
+            (is (near? [0.0 130.0] (get after 1)) (explain r))))))))
