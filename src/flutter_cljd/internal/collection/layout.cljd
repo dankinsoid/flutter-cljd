@@ -42,7 +42,10 @@
      :measure   (fn [env index] BoxConstraints) — measuring constraints
      :place     (fn [env index size state] [{:offset o :cross c} state'])
                 — position for the child given its measured Size and the
-                  flow state after children 0..index-1
+                  flow state after children 0..index-1. `:cross` (here and in
+                  :geometry) counts from the cross-axis START: under a leftward
+                  crossAxisDirection (vertical scroll in RTL) the engine mirrors
+                  it, so a layout never reads the text direction itself
      :flow-end  (fn [env state] double) — the minimum main-axis offset at
                 which any subsequent child could be placed; tells the engine
                 when the window is filled
@@ -351,7 +354,14 @@
   [^r/SliverGridDelegate delegate id]
   {:id id
    :collapse-axis :cross
-   :prepare (fn [env] (.getLayout delegate ^r/SliverConstraints (:constraints env)))
+   ;; Flutter's grid layouts mirror themselves under a reversed crossAxisDirection;
+   ;; the engine mirrors cross offsets itself, so they must stay start-relative
+   :prepare (fn [env]
+              (let [^r/SliverConstraints c (:constraints env)]
+                (.getLayout delegate
+                            (if (r/axisDirectionIsReversed (.-crossAxisDirection c))
+                              (.copyWith c .crossAxisDirection (r/flipAxisDirection (.-crossAxisDirection c)))
+                              c))))
    :geometry (fn [env ^int i]
                (let [^r/SliverGridGeometry g
                      (.getGeometryForChildIndex ^r/SliverGridLayout (:ctx env) i)]

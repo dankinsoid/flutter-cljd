@@ -1,0 +1,237 @@
+;; @ai-generated(solo)
+(ns flutter-cljd.internal.collection.rtl-test
+  "Right-to-left: the sliver collection counts cross from the cross-axis start
+   (a vertical scroll's crossAxisDirection is leftward under RTL), in layout,
+   paint and hit testing alike, and an axis morph transposes between frames
+   whose start sides differ."
+  (:require
+   [clojure.test :refer [deftest is testing]]
+   ["dart:core" :as dc]
+   ["dart:ui" :as ui]
+   ["package:flutter/rendering.dart" :as r]
+   ["package:flutter/widgets.dart" :as w]
+   ["package:flutter_test/flutter_test.dart" :as ft]
+   [flutter-cljd.widgets :as f]))
+
+;; ColoredBox: hit-testable on its own, unlike an empty SizedBox
+(defn- ^w/Widget cell [^int id]
+  (w/ColoredBox .key (w/ValueKey (str "c" id)) .color (ui/Color 0xFF000000)
+                .child (w/SizedBox .width 100.0 .height 120.0)))
+
+(defn- ^w/Widget frame [dir ^w/Widget child]
+  (w/Directionality
+   .textDirection (if (= :rtl dir) ui/TextDirection.rtl ui/TextDirection.ltr)
+   .child (w/Align
+           .alignment w/Alignment.topLeft
+           .child (w/SizedBox .width 400.0 .height 600.0 .child child))))
+
+(def ^:private rail [:horizontal false [:spacing 10]])
+(def ^:private wrap [:vertical false [:layout :wrap :spacing 10 :run-spacing 10]])
+;; a rail whose cells don't fill the cross axis (a list stretches them)
+(def ^:private rail-wrap [:horizontal false [:layout :wrap :spacing 10 :run-spacing 10]])
+(def ^:private wrap-up [:vertical true [:layout :wrap :spacing 10 :run-spacing 10]])
+
+(defn- ^w/Widget tree
+  [dir ^w/ScrollController ctl [axis reverse layout]]
+  (frame dir
+         (f/custom-scroll
+          :controller ctl :axis axis :reverse reverse :physics :bouncing
+          (apply f/sliver-collection
+                 (mapv (fn [i] {:id i}) (range 40))
+                 :key-fn :id
+                 :animate {:duration 300}
+                 (concat layout [(fn [_ item] (cell (:id item)))])))))
+
+(defn- finder [^int id] (ft/find.byKey (w/ValueKey (str "c" id))))
+
+(defn- top-left [^ft/WidgetTester t ^int id]
+  (let [fnd (finder id)]
+    (when (pos? (.-length (.evaluate fnd)))
+      (let [^ui/Offset o (.getTopLeft t fnd)] [(.-dx o) (.-dy o)]))))
+
+(defn- positions [t ids] (into {} (keep (fn [i] (when-let [p (top-left t i)] [i p]))) ids))
+
+(defn- ^bool near? [a b]
+  (boolean
+   (and a b (< (.abs (- (double (first a)) (double (first b)))) 0.5)
+        (< (.abs (- (double (second a)) (double (second b)))) 0.5))))
+
+(defn- painted-top-left
+  "Where the cell was PAINTED: the offset of its repaint boundary's layer. The
+   scroll view sits at the origin, so it is comparable with `top-left`."
+  [^ft/WidgetTester t ^int id]
+  (loop [^r/RenderObject? ro (.renderObject t (finder id))]
+    (cond
+      (nil? ro) nil
+      (instance? r/RenderRepaintBoundary ro)
+      (let [^ui/Offset o (.-offset ^r/OffsetLayer (.-layer ro))] [(.-dx o) (.-dy o)])
+      :else (recur (.-parent ro)))))
+
+(defn- hits?
+  "A hit test at the cell's center reaches the cell."
+  [^ft/WidgetTester t ^int id]
+  (let [ro (.renderObject t (finder id))
+        ^r/HitTestResult res (.hitTestOnBinding t (.getCenter t (finder id)))]
+    (boolean (some (fn [^r/HitTestEntry e] (identical? ro (.-target e))) (.-path res)))))
+
+(defn- check-cells!
+  "Every expected cell is laid out, painted and hit at its expected top-left."
+  [t expected]
+  (doseq [[id p] expected]
+    (is (near? p (top-left t id)) (str "cell " id " transform " (top-left t id) ", want " p))
+    (is (near? p (painted-top-left t id)) (str "cell " id " painted " (painted-top-left t id) ", want " p))
+    (is (hits? t id) (str "cell " id " not hit at its center"))))
+
+;; --- layout / paint / hit testing ---
+
+(deftest rtl-vertical-wrap-starts-at-the-right
+  :tags [:widget]
+  :runner (ft/testWidgets [t])
+  (let [ctl (w/ScrollController)]
+    (await (.pumpWidget t (tree :rtl ctl wrap)))
+    (check-cells! t {0 [300.0 0.0] 1 [190.0 0.0] 2 [80.0 0.0] 3 [300.0 130.0]})
+    (.dispose ctl)))
+
+(deftest ltr-vertical-wrap-starts-at-the-left
+  :tags [:widget]
+  :runner (ft/testWidgets [t])
+  (let [ctl (w/ScrollController)]
+    (await (.pumpWidget t (tree :ltr ctl wrap)))
+    (check-cells! t {0 [0.0 0.0] 1 [110.0 0.0] 2 [220.0 0.0] 3 [0.0 130.0]})
+    (.dispose ctl)))
+
+(deftest rtl-horizontal-rail-runs-leftward
+  :tags [:widget]
+  :runner (ft/testWidgets [t])
+  (let [ctl (w/ScrollController)]
+    (await (.pumpWidget t (tree :rtl ctl rail)))
+    (check-cells! t {0 [300.0 0.0] 1 [190.0 0.0] 2 [80.0 0.0]})
+    (.dispose ctl)))
+
+(deftest rtl-scrolled-wrap-keeps-mirroring
+  :tags [:widget]
+  :runner (ft/testWidgets [t])
+  (let [ctl (w/ScrollController)]
+    (await (.pumpWidget t (tree :rtl ctl wrap)))
+    (.jumpTo ctl 650.0)
+    (await (.pump t))
+    ;; row 5 (ids 15..17) starts at 5 × 130 = 650
+    (check-cells! t {15 [300.0 0.0] 16 [190.0 0.0] 17 [80.0 0.0]})
+    (.dispose ctl)))
+
+(deftest rtl-grid-delegate-is-not-mirrored-twice
+  :tags [:widget]
+  :runner (ft/testWidgets [t])
+  (await (.pumpWidget t (frame :rtl
+                               (f/collection
+                                (range 8)
+                                :layout (r/SliverGridDelegateWithFixedCrossAxisCount
+                                         .crossAxisCount 4 .mainAxisExtent 120.0)
+                                (fn [_ i] (cell i))))))
+  (check-cells! t {0 [300.0 0.0] 3 [0.0 0.0] 4 [300.0 120.0]}))
+
+(deftest rtl-flex-grid-flow-is-screen-absolute
+  :tags [:widget]
+  :runner (ft/testWidgets [t])
+  (testing "the default flow starts at the right under RTL"
+    (await (.pumpWidget t (frame :rtl
+                                 (f/grid (range 8) :columns {:count 4 :size 100} :rows {:size 120}
+                                         (fn [_ i] (cell i))))))
+    (check-cells! t {0 [300.0 0.0] 3 [0.0 0.0] 4 [300.0 120.0]}))
+  (testing "an explicit [:right :down] flow stays left-to-right under RTL"
+    (await (.pumpWidget t (frame :rtl
+                                 (f/grid (range 8) :columns {:count 4 :size 100} :rows {:size 120}
+                                         :flow [:right :down]
+                                         (fn [_ i] (cell i))))))
+    (check-cells! t {0 [0.0 0.0] 3 [300.0 0.0] 4 [0.0 120.0]})))
+
+;; --- axis morph ---
+
+(defn- on-screen? [[x y]]
+  (and (> x -100.0) (< x 400.0) (> y -120.0) (< y 600.0)))
+
+(defn- kept-on-screen?
+  "Every on-screen cell of `before` sits at the same place in `t0`."
+  [before t0]
+  (every? (fn [[i p]] (or (not (on-screen? p)) (near? p (get t0 i)))) before))
+
+(defn- between?
+  "Mid-morph, a cell present at both ends lies within their bounding box."
+  [a b m]
+  (let [lo (fn [k] (- (min (double (k a)) (double (k b))) 0.5))
+        hi (fn [k] (+ (max (double (k a)) (double (k b))) 0.5))]
+    (and (<= (lo first) (double (first m)) (hi first))
+         (<= (lo second) (double (second m)) (hi second)))))
+
+(defn- flip-run!
+  "Mounts `from` under `dir-from`, scrolls it, flips to `to` under `dir-to`.
+   Positions before, on the first morph frame, mid-morph and settled."
+  [^ft/WidgetTester t [dir-from from] [dir-to to] ^double scroll]
+  (let [ctl (w/ScrollController)
+        ids (range 12)]
+    (await (.pumpWidget t (tree dir-from ctl from)))
+    (when (pos? scroll)
+      (.jumpTo ctl scroll)
+      (await (.pump t)))
+    (let [before (positions t ids)]
+      (await (.pumpWidget t (tree dir-to ctl to)))
+      (let [t0 (positions t ids)]
+        (await (.pump t (dc/Duration .milliseconds 150)))
+        (let [mid (positions t ids)]
+          (await (.pumpAndSettle t))
+          (let [res {:before before :t0 t0 :mid mid :after (positions t ids)
+                     :offset (.-pixels (.-position ctl))}]
+            (.dispose ctl)
+            res))))))
+
+(defn- explain [r] (str "before " (:before r) "\nt0 " (:t0 r) "\nmid " (:mid r)
+                        "\nafter " (:after r) " offset " (:offset r)))
+
+(defn- mid-coherent? [r]
+  (every? (fn [[i m]]
+            (let [a (get (:t0 r) i) b (get (:after r) i)]
+              (or (nil? a) (nil? b) (between? a b m))))
+          (:mid r)))
+
+(deftest rtl-rail-to-grid-morph
+  :tags [:widget]
+  :runner (ft/testWidgets [t])
+  (let [r (await (flip-run! t [:rtl rail] [:rtl wrap] 150.0))]
+    (testing "the first morph frame keeps every visible cell where it was on screen"
+      (is (kept-on-screen? (:before r) (:t0 r)) (explain r)))
+    (testing "mid-morph cells travel between their two rects"
+      (is (mid-coherent? r) (explain r)))
+    (testing "settles on the RTL grid at its top"
+      (is (< (.abs (double (:offset r))) 0.5) (explain r))
+      (is (near? [300.0 0.0] (get (:after r) 0)) (explain r))
+      (is (near? [190.0 0.0] (get (:after r) 1)) (explain r))
+      (is (near? [300.0 130.0] (get (:after r) 3)) (explain r)))))
+
+(deftest rtl-grid-to-rail-morph
+  :tags [:widget]
+  :runner (ft/testWidgets [t])
+  (let [r (await (flip-run! t [:rtl wrap] [:rtl rail] 300.0))]
+    (is (kept-on-screen? (:before r) (:t0 r)) (explain r))
+    (is (mid-coherent? r) (explain r))
+    (is (< (.abs (double (:offset r))) 0.5) (explain r))
+    (is (near? [300.0 0.0] (get (:after r) 0)) (explain r))
+    (is (near? [190.0 0.0] (get (:after r) 1)) (explain r))))
+
+(deftest morph-across-a-direction-change
+  :tags [:widget]
+  :runner (ft/testWidgets [t])
+  ;; the old main and the new cross start on opposite screen sides
+  (let [r (await (flip-run! t [:ltr rail] [:rtl wrap] 150.0))]
+    (is (kept-on-screen? (:before r) (:t0 r)) (explain r))
+    (is (near? [300.0 0.0] (get (:after r) 0)) (explain r)))
+  (let [r (await (flip-run! t [:rtl rail] [:ltr wrap] 150.0))]
+    (is (kept-on-screen? (:before r) (:t0 r)) (explain r))
+    (is (near? [0.0 0.0] (get (:after r) 0)) (explain r))))
+
+(deftest morph-into-a-reversed-main-axis
+  :tags [:widget]
+  :runner (ft/testWidgets [t])
+  ;; the old cross runs down, the new main up
+  (let [r (await (flip-run! t [:ltr rail-wrap] [:ltr wrap-up] 150.0))]
+    (is (kept-on-screen? (:before r) (:t0 r)) (explain r))
+    (is (near? [0.0 480.0] (get (:after r) 0)) (explain r))))

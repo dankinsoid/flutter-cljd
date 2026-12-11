@@ -986,3 +986,15 @@
   (is (< (.abs (- 0.5 (tw/rebased-progress 0.8 0.6))) 1e-9))
   (is (= 1.0 (tw/rebased-progress 1.0 0.6)))
   (is (= 1.0 (tw/rebased-progress 0.9995 0.9995))))
+
+(deftest transpose-rect-mirrors-a-flipped-start-side
+  (let [rect {:offset 250.0 :cross 20.0 :main-extent 100.0 :cross-extent 120.0}]
+    (testing "same start sides: a plain transpose, shifted by the scroll offset"
+      (is (frame= {:offset 20.0 :cross 50.0 :main-extent 120.0 :cross-extent 100.0}
+                  (tw/transpose-rect rect 200.0))))
+    (testing "cross-span mirrors the new cross (old main) over that span"
+      (is (frame= {:offset 20.0 :cross 250.0 :main-extent 120.0 :cross-extent 100.0}
+                  (tw/transpose-rect rect 200.0 400.0 nil))))
+    (testing "main-span mirrors the new main (old cross) over that span"
+      (is (frame= {:offset 460.0 :cross 50.0 :main-extent 120.0 :cross-extent 100.0}
+                  (tw/transpose-rect rect 200.0 nil 600.0))))))

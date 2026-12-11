@@ -7,7 +7,7 @@
 (defn- close? [a b] (< (.abs (double (- a b))) 1e-6))
 
 (defn- ^r/SliverConstraints constraints
-  [{:keys [cross main preceding] :or {preceding 0}}]
+  [{:keys [cross main preceding cross-dir] :or {preceding 0 cross-dir r/AxisDirection.right}}]
   (r/SliverConstraints
    .axisDirection r/AxisDirection.down
    .growthDirection r/GrowthDirection.forward
@@ -17,7 +17,7 @@
    .overlap 0.0
    .remainingPaintExtent (double main)
    .crossAxisExtent (double cross)
-   .crossAxisDirection r/AxisDirection.right
+   .crossAxisDirection cross-dir
    .viewportMainAxisExtent (double main)
    .remainingCacheExtent (double main)
    .cacheOrigin 0.0))
@@ -56,6 +56,18 @@
     (let [opts (assoc base :flow [:left :down])]
       (is (close? 200 (:cross (geo opts 7 {:cross 300 :main 500} 0))))
       (is (close? 0 (:cross (geo opts 7 {:cross 300 :main 500} 2)))))))
+
+(deftest leftward-cross-axis
+  ;; the engine counts :cross from the cross-axis start and mirrors a leftward
+  ;; one; :flow stays screen-absolute
+  (let [rtl {:cross 300 :main 500 :cross-dir r/AxisDirection.left}]
+    (testing "[:left :down] starts at the cross-axis start"
+      (let [opts (assoc base :flow [:left :down])]
+        (is (close? 0 (:cross (geo opts 7 rtl 0))))
+        (is (close? 200 (:cross (geo opts 7 rtl 2))))))
+    (testing "[:right :down] starts at the far end"
+      (is (close? 200 (:cross (geo base 7 rtl 0))))
+      (is (close? 0 (:cross (geo base 7 rtl 2)))))))
 
 (deftest main-axis-rows
   (is (close? 0 (:offset (geo base 7 {:cross 300 :main 500} 2))))

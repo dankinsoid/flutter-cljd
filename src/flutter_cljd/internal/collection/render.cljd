@@ -41,6 +41,17 @@
   (let [^r/SliverGridParentData pd (.-parentData child)]
     (.-crossAxisOffset! pd offset)))
 
+(defn- ^bool cross-reversed? [^r/SliverConstraints c]
+  (r/axisDirectionIsReversed (.-crossAxisDirection c)))
+
+(defn- ^bool main-reversed? [^r/SliverConstraints c]
+  (r/axisDirectionIsReversed
+   (r/applyGrowthDirectionToAxisDirection (.-axisDirection c) (.-growthDirection c))))
+
+(defn- ^double child-cross-size [^r/SliverConstraints c ^r/RenderBox child]
+  (let [^ui/Size s (.-size child)]
+    (if (= r/Axis.vertical (.-axis c)) (.-width s) (.-height s))))
+
 (declare axis-flip! layout-pass! key-for count-attached flow-layout! indexed-layout! flying-flow! commit-pass! commit-prune? env-agg
          segment-start! update-velocity! overscan-extent sample-view-anchor!
          segment-domain-exited? settle-segment! state-before)
@@ -211,8 +222,9 @@
    ^:mutable dyingSlots ;; WS3.2: host-supplied SPARSE dying representation — ascending-by-shadow-index
                           ;; [{:index i :key k} ...], #dying entries. segment-start! reads it to build the
                           ;; window-scoped shadow frame source without an O(n) live/dying mask. [] when nothing dies.
-   ^:mutable committedAxis ;; :vertical | :horizontal the committed rects are expressed in; nil before
-                          ;; the first pass. A change = the enclosing viewport flipped axis (axis-flip!).
+   ^:mutable committedAxis ;; {:axis :main-rev :cross-rev :cross-extent} — the frame the committed rects are
+                          ;; expressed in; nil before the first pass. An :axis change = the enclosing
+                          ;; viewport flipped axis (axis-flip!).
    ^:mutable ^double segT0 ;; clock value this segment's `from` was displayed at (tw/rebased-progress)
    ^:mutable ^double segLastT ;; clock value the last laid pass displayed (0 at rest / at capture: t0)
    ^:mutable ^bool originLock] ;; set by axis-flip! until the next resting pass: a retarget of the flip
@@ -226,18 +238,25 @@
       (.-parentData! child (r/SliverGridParentData)))
     nil)
 
-  (childCrossAxisPosition [_this ^r/RenderBox child]
-    (let [^r/SliverGridParentData pd (.-parentData child)]
-      (or (.-crossAxisOffset pd) 0.0)))
+  ;; parent data and every layout count cross from the cross-axis START; Flutter's
+  ;; paint transform and hit testing read this as an offset from the left/top
+  (childCrossAxisPosition [this ^r/RenderBox child]
+    (let [^r/SliverGridParentData pd (.-parentData child)
+          ^double cross (or (.-crossAxisOffset pd) 0.0)
+          ^r/SliverConstraints c (.-constraints this)]
+      (if (cross-reversed? c)
+        (- (.-crossAxisExtent c) cross (child-cross-size c child))
+        cross)))
 
   ;; §8a: replicates RenderSliverMultiBoxAdaptor.paint's child-paint offset math
   ;; verbatim, then — for any child whose index is in `clips` — pushClipRect to the
   ;; cell's lerped VISIBLE window [vis-main vis-cross] (anchored at the child's
   ;; main-start + cross-start corner) so a cell laid out at its full stable size is
   ;; REVEALED along the axis its layout collapses (main for a list, cross for a
-  ;; grid/wrap). The anchor corner is the pre-addExtent childOffset (== top-left for
-  ;; down/right; the far edge for up/left), so the reveal always grows from the
-  ;; scroll-start (gap-side) edge of the cell.
+  ;; grid/wrap). The main anchor is the pre-addExtent childOffset (== top-left for
+  ;; down/right; the far edge for up/left) and the cross anchor the cross-start
+  ;; edge (the right one under a leftward crossAxisDirection), so the reveal always
+  ;; grows from the start (gap-side) edges of the cell.
   (paint [^CollectionRenderSliver this ^r/PaintingContext context ^ui/Offset offset]
     (when (.-firstChild this)
       (let [^r/SliverConstraints c (.-constraints this)
@@ -250,6 +269,8 @@
             ^double cux (if (or up down) 1.0 0.0)
             ^double cuy (if (or up down) 0.0 1.0)
             add-extent (or up left)
+            crev (cross-reversed? c)
+            ^double csign (if crev -1.0 1.0)
             ^double paint-extent (let [^r/SliverGeometry g (.-geometry this)] (.-paintExtent g))
             ^double ox (+ (.-dx offset) (if left paint-extent 0.0))
             ^double oy (+ (.-dy offset) (if up paint-extent 0.0))
@@ -266,11 +287,15 @@
                   ^double by (+ oy (* muy md) (* cuy cd))
                   ^ui/Offset child-off (if add-extent
                                          (ui/Offset (+ bx (* mux pe)) (+ by (* muy pe)))
-                                         (ui/Offset bx by))]
+                                         (ui/Offset bx by))
+                  ;; cross-start edge, relative to the child's left/top
+                  ^double cs (if crev (child-cross-size c ch) 0.0)
+                  ^double ax (+ bx (* cux cs))
+                  ^double ay (+ by (* cuy cs))]
               (when (and (< md rpe) (> (+ md pe) 0.0))
                 (if-let [visible (get clips (.indexOf this ch))]
                   ;; visible = [vis-main vis-cross opacity]; clip anchored at the cell's
-                  ;; main-start + cross-start corner (bx,by) so the reveal grows
+                  ;; main-start + cross-start corner (ax,ay) so the reveal grows
                   ;; from the gap side (start) along WHICHEVER axis its layout
                   ;; collapses — main for a list, cross for a grid/wrap. opacity < 1
                   ;; fades the cell with the SAME collapse fraction (enter/exit default).
@@ -279,9 +304,9 @@
                         ^double op (double (nth visible 2 1.0))
                         unclipped? (boolean (nth visible 3 false))
                         clip-rect (ui/Rect.fromPoints
-                                   (ui/Offset bx by)
-                                   (ui/Offset (+ bx (* mux vm) (* cux vc))
-                                              (+ by (* muy vm) (* cuy vc))))]
+                                   (ui/Offset ax ay)
+                                   (ui/Offset (+ ax (* mux vm) (* cux csign vc))
+                                              (+ ay (* muy vm) (* cuy csign vc))))]
                     (cpaint/paint-clipped-cell! context (.-needsCompositing this)
                                                 clip-rect op unclipped? ch child-off))
                   (.paintChild context ch child-off)))
@@ -430,13 +455,21 @@
    Only this sliver's OWN offset resets: slivers before it stay as scrolled."
   [^CollectionRenderSliver rs]
   (let [^r/SliverConstraints c (.-constraints rs)
-        axis (if (= r/Axis.vertical (.-axis c)) :vertical :horizontal)
+        frame {:axis (if (= r/Axis.vertical (.-axis c)) :vertical :horizontal)
+               :main-rev (main-reversed? c)
+               :cross-rev (cross-reversed? c)
+               :cross-extent (.-crossAxisExtent c)}
         prev (.-committedAxis rs)]
-    (.-committedAxis! rs axis)
-    (if (or (nil? prev) (= prev axis))
+    (.-committedAxis! rs frame)
+    (if (or (nil? prev) (= (:axis prev) (:axis frame)))
       false
       (let [^double s (.-scrollOffset c)
-            flipped (into {} (map (fn [[k rect]] [k (tw/transpose-rect rect s)])) (.-committed rs))
+            ;; the old main and the new cross run along the same screen axis (as do
+            ;; the old cross and the new main): their spans are the viewport's
+            cross-span (when (not= (:main-rev prev) (:cross-rev frame)) (.-crossAxisExtent c))
+            main-span (when (not= (:cross-rev prev) (:main-rev frame)) (:cross-extent prev))
+            flipped (into {} (map (fn [[k rect]] [k (tw/transpose-rect rect s cross-span main-span)]))
+                          (.-committed rs))
             ;; the from-extent segment-start! reads off the last geometry
             ^double extent (reduce (fn [^double m rect]
                                      (math/max m (+ (double (:offset rect))

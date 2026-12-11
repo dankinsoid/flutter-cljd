@@ -35,17 +35,24 @@
                          (math/max 0.0 (- (.-viewportMainAxisExtent c)
                                           (.-precedingScrollExtent c)))
                          ##Inf)]
-       (geo/resolve-grid (assoc geometry
-                                :item-count (int n)
-                                :fill-available (.-crossAxisExtent c)
-                                :stack-available stack-avail))))
+       (assoc (geo/resolve-grid (assoc geometry
+                                       :item-count (int n)
+                                       :fill-available (.-crossAxisExtent c)
+                                       :stack-available stack-avail))
+              ;; the geometry is screen-absolute (left = 0) but the engine counts
+              ;; cross from the cross-axis start and mirrors a leftward one
+              ::cross-span (when (r/axisDirectionIsReversed (.-crossAxisDirection c))
+                             (.-crossAxisExtent c)))))
    :geometry
    (fn [env ^int i]
-     (let [cell (geo/cell (:ctx env) i)
+     (let [g (:ctx env)
+           cell (geo/cell g i)
            f (:fill cell)
-           s (:stack cell)]
+           s (:stack cell)
+           ^double cross (:offset f)
+           span (::cross-span g)]
        {:offset (:offset s)
-        :cross (:offset f)
+        :cross (if (some? span) (- (double span) cross (double (:size f))) cross)
         :main-extent (:size s)
         :cross-extent (:size f)}))
    :first-index (fn [env ^double off] (geo/first-index (:ctx env) off))
